@@ -1,137 +1,210 @@
-# Breast Thermography Image Classification with CNNs
+<div align="center">
 
-End-to-end deep-learning pipeline that classifies thermal (infrared) breast images as **Healthy** vs **Sick** using transfer learning on a pretrained CNN backbone. Built on the public DMR (Database for Mastology Research) dataset from Visual Lab, UFF, Brazil.
+# Breast Thermography CNN
 
-The project goes beyond a vanilla classifier: it handles a small, imbalanced medical dataset with **patient-grouped data loading**, **stratified splits**, **class-weighted training**, **early stopping**, and a full evaluation suite (AUROC, F1, sensitivity, specificity, ROC, PR, and lift curves).
+### Transfer learning for thermal image classification.
 
----
+A notebook-based study of Healthy vs Sick classification on the DMR dataset.<br>
+From patient-folder ingestion to VGG16 training, evaluation curves, and prediction exports.
 
-## Why this project
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![TensorFlow](https://img.shields.io/badge/Framework-TensorFlow-FF6F00?logo=tensorflow&logoColor=white)
+![VGG16](https://img.shields.io/badge/Backbone-VGG16-7C3AED)
+![License](https://img.shields.io/badge/License-Apache%202.0-0891B2)
 
-Thermography is a non-invasive, radiation-free imaging modality that can surface vascular and metabolic anomalies associated with breast pathology. The challenge is that public thermal datasets are **small, noisy, and imbalanced** — the kind of real-world constraints that production ML has to deal with. This repo is a clean baseline that demonstrates how to:
+[Explore the notebook](thermal-image-classification-pipeline-using-cnns.ipynb) · [Results](#recorded-results) · [Pipeline](#the-pipeline) · [Run it](#run-it-yourself)
 
-- Build a reliable image-classification pipeline on a small medical dataset
-- Avoid the most common leakage trap: mixing patients across train/test
-- Handle class imbalance properly with weights instead of resampling tricks
-- Report results that a reviewer would actually trust (per-class metrics, not just accuracy)
-
----
-
-## Results
-
-Single training run, VGG16 backbone, NVIDIA Tesla T4:
-
-| Metric                      | Train  | Test   |
-| --------------------------- | ------ | ------ |
-| Accuracy                    | 0.893  | 0.763  |
-| AUROC                       | 0.970  | 0.876  |
-| F1                          | —      | 0.825  |
-| Precision                   | —      | 0.786  |
-| Sensitivity (recall)        | —      | 0.868  |
-| Specificity                 | —      | 0.571  |
-
-**Read with care:** in the current code, the positive class is *Healthy*, so "sensitivity" is the model's ability to correctly identify healthy patients. For a clinical screening setup you'd flip the labels so the positive class is *Sick* and report sensitivity for disease detection — easy to do, just relabel and rerun. AUROC (0.88) is invariant to that choice and is the headline number.
+</div>
 
 ---
 
-## Dataset
+## The project
 
-- **Source:** [DMR — Database for Mastology Research](http://visual.ic.uff.br/dmi/), Visual Lab, UFF, Niterói, Brazil
-- **Classes:** Healthy (label `1`) vs Sick (label `0`)
-- **Modality:** Thermal IR images, both *static* and *dynamic* protocols
-- **After filtering:** 389 images across 238 patient folders (~5 images per usable patient)
-- **Imbalance:** ~65% Healthy / 35% Sick (class weights ≈ `{0: 1.43, 1: 0.77}`)
+How far can an ImageNet-pretrained CNN go on a small, imbalanced thermal-image dataset?
 
-The dataset is **not redistributed** in this repo — request access from the DMR project page.
+This project builds a binary classifier using breast thermography images from the **DMR (Database for Mastology Research)** dataset. A frozen VGG16 backbone extracts visual features, while a regularized classification head learns to distinguish the dataset's **Healthy** and **Sick** labels.
 
-### Loading strategy
+The notebook covers the full experiment: image loading, preprocessing, stratified image splits, class-weighted training, early stopping, threshold-based metrics, ranking curves, and CSV exports.
 
-For each patient, the loader prefers the static thermography protocol; if static images are unavailable, it falls back to dynamic frames, deduplicated by frame prefix so that we don't oversample a single patient's video. A short list of patients is excluded for data-quality reasons. Patient `p247` has a hand-tuned exception because of a non-standard filename layout.
+> **Research baseline.** The recorded results use image-level splits, which can share patients across train, validation, and test sets. They do not establish performance on unseen patients or clinical diagnostic accuracy.
 
-### Preprocessing
+## Recorded results
 
-- Resize to 640×480, then center-pad to 640×640 to preserve aspect ratio
-- Convert to RGB so ImageNet-pretrained backbones can ingest the tensors
-- No augmentation in the baseline (kept off intentionally to make ablations interpretable)
+Results below come from the notebook's saved output for **one VGG16 run**, using an NVIDIA Tesla T4. Training was not rerun for this README.
 
----
+| Metric | Train | Test |
+| :--- | ---: | ---: |
+| **AUROC** | **0.9702** | **0.8759** |
+| Accuracy | 89.29% | 76.27% |
+| F1 score | n/a | 0.8250 |
+| Precision | n/a | 0.7857 |
+| Recall: Healthy | n/a | 0.8684 |
+| Recall: Sick | n/a | 0.5714 |
 
-## Modeling
+**How to read these numbers:** `Healthy = 1` is the positive class. The sigmoid score estimates the Healthy class, and predictions use a `0.5` threshold. F1, precision, and the notebook's printed sensitivity therefore refer to Healthy. Its printed specificity corresponds to recall for Sick.
 
-**Backbone:** VGG16, ImageNet weights, frozen.
+The difference between the two class recalls is meaningful: the model identifies Healthy images more consistently than Sick images at this threshold. AUROC describes score ranking across thresholds; it does not remove the patient-overlap limitation.
 
-```
-VGG16 (frozen)
-  → GlobalAveragePooling2D
-  → Dense(128, relu, L2=1e-3)
-  → Dropout(0.5)
-  → Dense(1, sigmoid, L2=1e-3)
+## The pipeline
+
+```mermaid
+flowchart LR
+    A[DMR patient folders] --> B[Static images or dynamic fallback]
+    B --> C[RGB conversion and resize]
+    C --> D[Pad to 640 x 640]
+    D --> E[Stratified image splits]
+    E --> F[Frozen VGG16 and classifier head]
+    F --> G[Metrics and evaluation curves]
+    G --> H[Prediction and history CSVs]
 ```
 
-**Training**
+### 1. Load thermal images
 
-- Loss: binary cross-entropy
-- Optimizer: Adam (default LR)
-- Batch size: 32
-- Max epochs: 200, with `EarlyStopping(monitor='val_loss', patience=20, restore_best_weights=True)`
-- Class weights computed with `sklearn.utils.class_weight.compute_class_weight('balanced', ...)`
-- Splits: 70 / 15 / 15 train / val / test, stratified by label, fixed seed (`random_state=42`)
+The loader traverses Healthy and Sick patient directories, retaining patient IDs alongside image labels. It prefers static thermography images and falls back to dynamic frames when static images are unavailable. A custom loader handles patient `p247` using five named view prefixes.
 
-The notebook also imports MobileNetV2 — wired for an easy backbone swap if you want a faster baseline.
+The saved run reports **389 loaded images**. Its directory traversal covers **238 patient folders**, including folders that contribute no images. This is not a count of 238 patients represented in the final sample.
 
----
+### 2. Prepare model inputs
 
-## Evaluation
+- Convert JPEG images to RGB.
+- Resize each image to **640 × 480**.
+- Add 80 pixels of padding above and below to produce **640 × 640 × 3** inputs.
+- Split images with label stratification and `random_state=42`.
 
-`evaluate_model` produces, for every model trained:
+The first split reserves 15% for testing. The second reserves 15% of the remaining data for validation:
 
-- Accuracy and AUROC on train and test
-- F1, precision, sensitivity (recall), specificity
-- Confusion matrix (test)
-- Training/validation **loss** and **accuracy** curves
-- ROC curve vs. no-skill baseline
-- Precision–recall curve
-- Lift / cumulative-gain chart
+| Partition | Images | Share of loaded images |
+| :--- | ---: | ---: |
+| Training | 280 | 72.0% |
+| Validation | 50 | 12.9% |
+| Test | 59 | 15.2% |
 
-Per-image predictions are dumped to `vgg16_predictions.csv` and the full training history to `vgg16_training_history.csv` for offline analysis.
+Patient IDs travel with the images, but they are **not used to enforce disjoint patient groups**. The notebook applies no active data augmentation or VGG16-specific `preprocess_input` transformation.
 
----
+### 3. Train with transfer learning
 
-## Repo structure
-
+```text
+Input: 640 × 640 × 3
+        │
+VGG16 · ImageNet weights · frozen · no classification top
+        │
+GlobalAveragePooling2D
+        │
+Dense(128, ReLU) · L2 = 0.001
+        │
+Dropout(0.5)
+        │
+Dense(1, sigmoid) · L2 = 0.001
+        │
+Score for Healthy
 ```
-.
-├── thermal-image-classification-pipeline-using-cnns.ipynb   # full pipeline
-├── LICENSE
-└── README.md
+
+| Training setting | Configuration |
+| :--- | :--- |
+| Optimizer | Adam with Keras defaults |
+| Loss | Binary cross-entropy |
+| Batch size | 32 |
+| Maximum epochs | 200 |
+| Early stopping | Validation loss, patience 20, restore best weights |
+| Class imbalance | Balanced class weights computed from the final training labels |
+| Backbone updates | Frozen; only the classifier head is trained |
+
+MobileNetV2 is imported but not trained in the active experiment. SHAP exploration appears as commented code, not a completed explainability result.
+
+### 4. Evaluate and export
+
+The evaluation function produces:
+
+| Output | What it shows |
+| :--- | :--- |
+| Confusion matrix | Test predictions by class |
+| Loss and accuracy curves | Training and validation behavior across epochs |
+| ROC curve and AUROC | Ranking performance across classification thresholds |
+| Precision-recall curve | Precision and recall for the Healthy class |
+| Cumulative-gain chart | Concentration of Healthy images among the highest scores |
+| `vgg16_predictions.csv` | Test patient IDs, true labels, probability scores, and predicted labels |
+| `vgg16_training_history.csv` | Per-epoch training and validation metrics |
+
+Plots are available in the [saved notebook outputs](thermal-image-classification-pipeline-using-cnns.ipynb). CSVs are generated in the runtime's working directory when the experiment runs; they are not committed to this repository. The notebook does not export trained model weights.
+
+## Run it yourself
+
+### Dataset
+
+Obtain the dataset through the [DMR project page](http://visual.ic.uff.br/dmi/) and follow its access and usage conditions. Images are not redistributed here.
+
+The first notebook cell expects this Kaggle directory layout:
+
+```text
+/kaggle/input/dmr-data/
+└── DMR - Database For Mastology Research - Visual Lab, UFF, Niterói, Brazil/
+    ├── Healthy/
+    │   └── <patient>/visit_01/images/thermography/...
+    └── Sick/
+        └── <patient>/visit_01/images/thermography/...
 ```
 
-A single self-contained notebook on purpose — easy to read top to bottom, easy to fork on Kaggle/Colab.
+### Option A: Kaggle
 
----
+1. Import [`thermal-image-classification-pipeline-using-cnns.ipynb`](thermal-image-classification-pipeline-using-cnns.ipynb) into Kaggle.
+2. Attach your DMR dataset and update `healthy_base_directory` and `sick_base_directory` to match its mounted paths.
+3. Enable a GPU. The saved run used a Tesla T4.
+4. Enable internet access for the initial ImageNet-weight download, or make those weights available locally.
+5. Run the notebook from top to bottom in a fresh session.
 
-## How to reproduce
+### Option B: Local Jupyter
 
-### Option A — Kaggle (path of least resistance)
-
-The notebook expects the DMR dataset mounted at:
-```
-/kaggle/input/dmr-data/DMR - Database For Mastology Research - Visual Lab, UFF, Niterói, Brazil/
-    Healthy/
-    Sick/
-```
-Add the dataset to a Kaggle notebook, attach a GPU (T4 is enough), run all cells.
-
-### Option B — Local
+The saved notebook records **Python 3.11.13**. Dependency versions are not pinned, so exact reproduction across environments is not guaranteed.
 
 ```bash
 git clone https://github.com/Arnavsmayan/breast-thermography-cnn.git
 cd breast-thermography-cnn
-python -m venv .venv && source .venv/bin/activate
-pip install tensorflow scikit-learn numpy pillow tqdm pandas matplotlib seaborn jupyter
+python -m venv .venv
+```
+
+Activate the environment:
+
+```powershell
+# Windows PowerShell
+.venv\Scripts\Activate.ps1
+```
+
+```bash
+# macOS / Linux
+source .venv/bin/activate
+```
+
+Install dependencies and launch Jupyter:
+
+```bash
+python -m pip install tensorflow scikit-learn numpy pillow tqdm pandas matplotlib seaborn jupyterlab
 jupyter lab
 ```
 
-Then update `healthy_base_directory` and `sick_base_directory` in cell 1 to point to your local copy of DMR.
+Open the notebook, set the two dataset directories in the first cell, and run all cells. GPU support depends on your TensorFlow platform and installation. The full image array is loaded into memory; 640 × 640 inputs also make VGG16 computationally demanding.
 
-> A GPU is strongly recommended — VGG16 at 640×640 is heavy. Drop input size to 224×224 (and adjust the model's `input_shape`) for fast CPU iteration.
+## Experiment limits and next steps
+
+The most useful next experiment is a **patient-disjoint split**, followed by reporting uncertainty across repeated runs. Before interpreting this baseline more broadly, address these implementation details:
+
+- **Patient overlap.** Replace image-level random splitting with patient-grouped splitting and explicitly check that patient sets do not intersect.
+- **Loader consistency.** Dynamic-frame prefix tracking is shared across patients. The exclusion list uses unprefixed IDs while the saved output shows `p`-prefixed folder names. Audit both behaviors before treating the loaded sample as a validated cohort.
+- **Preprocessing.** Compare the current input handling with VGG16's intended preprocessing, then rerun evaluation.
+- **Screening-oriented metrics.** If studying Sick-class detection, use the corresponding scores and labels consistently, select thresholds on validation data, and report both class recalls.
+- **Reproducibility.** Pin dependencies and seed model initialization and training. The split seed alone does not make training deterministic.
+- **Plot interpretation.** The precision-recall chart currently draws a 0.5 reference line; a prevalence baseline should use the positive-class proportion.
+
+These are proposed improvements, not implemented features. The repository contains a single-dataset research experiment, with no external validation or clinical deployment evaluation.
+
+## Repository
+
+```text
+.
+├── thermal-image-classification-pipeline-using-cnns.ipynb
+├── README.md
+└── LICENSE
+```
+
+## License
+
+Code is licensed under [Apache 2.0](LICENSE). Dataset access and usage remain subject to the dataset provider's terms.
